@@ -1,8 +1,19 @@
 # Changelog
 
+[Français](CHANGELOG.fr.md)
+
 All notable changes to `phil/backup` will be documented in this file.
 
 Updates should follow the [Keep a CHANGELOG](https://keepachangelog.com/) principles.
+
+## 0.1.6-alpha - 2026-12-08
+
+### Security
+
+- On a file system without hard links, `BackupDirectory::publish()` no longer lets two backups of one name overwrite
+  each other: it checked that the name was free, then renamed the temporary file, and a backup published between the
+  two was replaced. The name is now claimed first by an empty file created only when no file has it, which the
+  temporary file then replaces; the second backup fails, and a failure leaves no claim behind.
 
 ## 0.1.5-alpha - 2026-11-29
 
