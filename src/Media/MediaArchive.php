@@ -5,10 +5,8 @@ declare(strict_types=1);
 namespace Phil\Backup\Media;
 
 use Closure;
-use Generator;
 use Phil\Backup\Exception\BackupFailed;
 use Phil\Backup\Exception\InvalidBackupValue;
-use SplFileInfo;
 use Throwable;
 
 /**
@@ -20,6 +18,13 @@ use Throwable;
  * Only directories and regular files are archived: a symbolic link, which could point anywhere, is left out. A
  * directory that does not exist yet is archived empty. A restore leaves the files the archive does not hold, unless
  * it prunes them.
+ *
+ * The archive ends with its manifest, `.phil-manifest`, a name no media directory can take: the SHA-256 of every file
+ * by path, and the path of every file removed after its directory was listed, before it could be read. It is compared
+ * with the files the archive holds before anything is restored, so that a file replaced by another of the same size,
+ * or missing, is named with its reason. An archive written before manifests existed is read without one, unless the
+ * manifest is required. A directory removed after its parent was listed, before it could be listed itself, is noted in
+ * the manifest by its path and a trailing slash, as a file removed before it could be read is by its path.
  */
 final readonly class MediaArchive
 {
@@ -30,10 +35,13 @@ final readonly class MediaArchive
     private const int RESTORED_MODE_MASK = 0o775;
 
     /**
-     * @param array<string, string> $directories each name to its directory
+     * @param array<string, string> $directories     each name to its directory
+     * @param bool                  $requireManifest whether an archive written before manifests is refused: without
+     *                                               one, a file replaced or removed since cannot be told
      */
     public function __construct(
         private array $directories,
+        private bool $requireManifest = false,
     ) {
         foreach (array_keys($directories) as $name) {
             if (1 !== preg_match('/^[A-Za-z0-9_-]+$/D', $name)) {
@@ -49,59 +57,85 @@ final readonly class MediaArchive
 
     /**
      * Writes every directory to the archive, each directory followed by its entries sorted by name, so that the same
-     * files give the same archive, and gives the number of files back. The tree is walked one directory at a time, as
-     * it is written: only the names of the directories being walked are held in memory, never the whole tree. The
-     * archive is readable by its owner alone from the moment it exists, and a failure leaves nothing behind.
+     * files give the same archive, then the manifest, and gives the inventory back. The tree is walked one directory
+     * at a time, as it is written: only the names of the directories being walked are held in memory, never the whole
+     * tree, and the manifest waits in a temporary stream. The archive is readable by its owner alone from the moment
+     * it exists, and a failure leaves nothing behind.
      */
-    public function write(string $file): int
+    public function write(string $file): MediaInventory
     {
         $writer = TarWriter::create($file);
 
         try {
-            $files = $this->archive($writer);
+            $inventory = $this->archive($writer);
         } catch (Throwable $throwable) {
             $writer->discard();
 
             throw $throwable;
         }
 
-        return $files;
+        return $inventory;
     }
 
-    private function archive(TarWriter $writer): int
+    private function archive(TarWriter $writer): MediaInventory
     {
-        $files = 0;
+        $manifest = MediaManifest::create();
 
         foreach ($this->directories as $name => $directory) {
             $writer->addDirectory($name, 0o755, is_dir($directory) ? (int) filemtime($directory) : 0);
 
-            foreach ($this->entries($directory) as $relative => $entry) {
-                if ($entry->isDir()) {
-                    $writer->addDirectory($name.'/'.$relative, (int) $entry->getPerms(), (int) $entry->getMTime());
-                } else {
-                    $writer->addFile($name.'/'.$relative, $entry->getPathname(), (int) $entry->getPerms(), (int) $entry->getMTime());
-                    ++$files;
+            foreach (MediaTree::entries($directory) as $relative => $entry) {
+                $path = $name.'/'.$relative;
+
+                if (str_ends_with($relative, '/')) {
+                    $manifest->add($path, null);
+
+                    continue;
                 }
+
+                if ($entry->isDir()) {
+                    $writer->addDirectory($path, (int) $entry->getPerms(), (int) $entry->getMTime());
+
+                    continue;
+                }
+
+                $stat = @stat($entry->getPathname());
+                $manifest->add($path, false === $stat ? null : $writer->addFile($path, $entry->getPathname(), $stat['mode'], $stat['mtime']));
             }
         }
 
+        $inventory = $manifest->addTo($writer);
         $writer->close();
 
-        return $files;
+        return $inventory;
     }
 
     /**
-     * Reads the archive whole, checking every header and every path, without writing anything, and gives the number
-     * of files back. A path the archive holds twice — two files, two directories, or a file and a directory of the
-     * same place — is refused: `TarWriter` never writes one, and a restore would leave whichever came last. Each path
-     * read is kept as a 16-byte digest until the end, so the memory grows with the number of entries, not their names.
+     * Reads the archive whole, checking every header and every path, without writing anything, compares its files
+     * with its manifest, and gives the inventory back. A path the archive holds twice — two files, two directories,
+     * or a file and a directory of the same place — is refused: `TarWriter` never writes one, and a restore would leave
+     * whichever came last. So is an entry after the manifest, and any file missing, added or changed against it, each
+     * named with its reason. Each path read is kept as a 16-byte digest, with the SHA-256 of a file, until the end, so
+     * the memory grows with the number of entries, not their names.
      */
-    public function verify(string $file): int
+    public function verify(string $file): MediaInventory
     {
         $files = 0;
         $seen = [];
+        $digests = [];
+        $compared = null;
 
-        new TarReader($file)->read(function (TarEntry $entry) use (&$files, &$seen): void {
+        new TarReader($file)->read(function (TarEntry $entry, Closure $copy, Closure $digest) use ($file, &$files, &$seen, &$digests, &$compared): void {
+            if (null !== $compared) {
+                throw BackupFailed::because(\sprintf('The media archive %s holds %s after its manifest.', $file, rtrim($entry->name, '/')));
+            }
+
+            if (MediaManifest::NAME === $entry->name) {
+                $compared = MediaManifest::compare($file, $copy, $digests);
+
+                return;
+            }
+
             [$base, $relative] = $this->target($entry->name);
             $key = hash('xxh128', $base."\0".$relative, true);
 
@@ -110,10 +144,29 @@ final readonly class MediaArchive
             }
 
             $seen[$key] = true;
-            $files += $entry->directory ? 0 : 1;
+
+            if (!$entry->directory) {
+                $digests[MediaManifest::key($entry->name)] = $digest();
+                ++$files;
+            }
         });
 
-        return $files;
+        if (null === $compared) {
+            return $this->requireManifest ? throw MediaManifest::required($file) : new MediaInventory($files, [], false);
+        }
+
+        [$mismatches, $vanished] = $compared;
+        $unlisted = array_filter($digests, \is_string(...));
+
+        if ([] !== $unlisted) {
+            new TarReader($file)->read(static function (TarEntry $entry) use ($unlisted, &$mismatches): void {
+                if (isset($unlisted[MediaManifest::key($entry->name)])) {
+                    $mismatches[] = \sprintf('%s is not in the manifest', $entry->name);
+                }
+            });
+        }
+
+        return [] === $mismatches ? new MediaInventory($files, $vanished) : throw MediaManifest::mismatch($file, $mismatches);
     }
 
     /**
@@ -126,6 +179,10 @@ final readonly class MediaArchive
         $files = 0;
 
         new TarReader($file)->read(function (TarEntry $entry, Closure $copy) use (&$files): void {
+            if (MediaManifest::NAME === $entry->name) {
+                return;
+            }
+
             [$base, $relative] = $this->target($entry->name);
             $target = '' === $relative ? $base : $base.'/'.$relative;
             $parent = $entry->directory ? $target : \dirname($target);
@@ -168,6 +225,10 @@ final readonly class MediaArchive
         $held = [];
 
         new TarReader($file)->read(function (TarEntry $entry) use (&$held): void {
+            if (MediaManifest::NAME === $entry->name) {
+                return;
+            }
+
             [$base, $relative] = $this->target($entry->name);
             $held[$base][$relative] = true;
         });
@@ -175,7 +236,7 @@ final readonly class MediaArchive
         $removed = 0;
 
         foreach ($held as $base => $paths) {
-            foreach ($this->entries($base, true) as $relative => $entry) {
+            foreach (MediaTree::entries($base, true) as $relative => $entry) {
                 if (isset($paths[$relative])) {
                     continue;
                 }
@@ -250,53 +311,5 @@ final readonly class MediaArchive
         }
 
         return [$this->directories[$name], implode('/', $segments)];
-    }
-
-    /**
-     * The directories and regular files under the directory, by relative path, each directory before its entries
-     * sorted by name; with `everything`, links and special files too, never followed, and each directory after its
-     * entries, so that it is emptied before it is reached. Only the names of the directories being walked are held.
-     *
-     * @return Generator<string, SplFileInfo>
-     */
-    private function entries(string $directory, bool $everything = false): Generator
-    {
-        if (is_dir($directory)) {
-            yield from $this->walk(rtrim($directory, '/'), '', $everything);
-        }
-    }
-
-    /**
-     * The entries under the directory at the relative path of the root, as `entries()` gives them.
-     *
-     * @return Generator<string, SplFileInfo>
-     */
-    private function walk(string $root, string $relative, bool $everything): Generator
-    {
-        $path = '' === $relative ? $root : $root.'/'.$relative;
-        $names = @scandir($path, \SCANDIR_SORT_NONE);
-
-        if (false === $names) {
-            throw BackupFailed::because(\sprintf('The media directory %s cannot be read whole: %s cannot be listed.', $root, $path));
-        }
-
-        $names = array_diff($names, ['.', '..']);
-        sort($names, \SORT_STRING);
-
-        foreach ($names as $name) {
-            $entry = new SplFileInfo($path.'/'.$name);
-            $child = '' === $relative ? $name : $relative.'/'.$name;
-            if (!$everything && !$entry->isLink() && ($entry->isDir() || $entry->isFile())) {
-                yield $child => $entry;
-            }
-
-            if (!$entry->isLink() && $entry->isDir()) {
-                yield from $this->walk($root, $child, $everything);
-            }
-
-            if ($everything) {
-                yield $child => $entry;
-            }
-        }
     }
 }

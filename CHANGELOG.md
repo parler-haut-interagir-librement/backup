@@ -6,6 +6,43 @@ All notable changes to `phil/backup` will be documented in this file.
 
 Updates should follow the [Keep a CHANGELOG](https://keepachangelog.com/) principles.
 
+## 0.2.0-alpha - 2026-12-11
+
+### Added
+
+- A media archive ends with its manifest, `.phil-manifest`: the SHA-256 of every file by path, and the path of every
+  file removed after its directory was listed (VA35). `MediaArchive::verify()`, and so `extract()`, a restore and a
+  restore test, compare the files the archive holds with it before anything is written, and refuse an archive that does
+  not match, naming each path with its reason: missing from the archive, not in the manifest, different from it,
+  listed twice, or archived though it vanished. A file replaced by another of the same size no longer passes. An
+  archive written by an earlier release, without a manifest, is still read.
+- A media file removed while the archive is written is left out and noted with its path instead of failing the backup
+  (VA34): `write()` and `verify()` give a `MediaInventory` (`files`, `vanished`, `inventoried()`), which
+  `BackupSet::$mediaInventory` gives for the set `create()` returns and `Verification::$mediaInventory` at the restore
+  test. A file still there that cannot be read fails the backup with its own message,
+  `The media file … is there but cannot be read.`
+- A media directory removed while the archive is written, between the listing of its parent and its own, is left out
+  and noted the same way, its path ending with a slash, `vanished uploads/2025/`, instead of failing the backup; it
+  counts for no file in `inventoried()`. Each directory is listed before it is archived, so the archive never holds a
+  directory that vanished. A configured directory removed before it is listed is archived empty.
+- `MediaArchive` takes `requireManifest` as its second argument, false by default: true, `verify()`, `extract()`, a
+  restore and a restore test refuse an archive written before manifests, which cannot show that no file was replaced
+  or removed.
+- `TarWriter::addFile()` and the new `addStream()` give the SHA-256 of the content written, read back from the archive;
+  `TarReader::read()` gives its visitor a digest function too, and its copy function also copies into a stream.
+
+### Changed
+
+- `MediaArchive::write()` and `verify()` give a `MediaInventory` instead of the number of files, which is its `files`.
+  `TarWriter::addFile()` gives null for a source that no longer exists, instead of failing.
+- An encrypted backup names its algorithm: format version 2 adds, after the version, a byte of `BackupAlgorithm`, `1`
+  for libsodium's secret stream, authenticated with every chunk (DM-1, cryptographic agility). A later algorithm, such
+  as a hybrid post-quantum one, becomes a new case rather than a new guess. A file of an unknown algorithm is refused
+  with `… is encrypted with an algorithm this version does not read.` Files of version 1 still decrypt; files of
+  version 2 do not decrypt with an earlier release.
+- The alias of the `main` branch is `0.2.x-dev`, the minor version these changes open, so that the packages that
+  require 0.2 install beside the main branch.
+
 ## 0.1.6-alpha - 2026-12-08
 
 ### Security

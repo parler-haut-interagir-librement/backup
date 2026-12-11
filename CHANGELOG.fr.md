@@ -1,4 +1,4 @@
-<!-- phil-dev source-sha256=425e85bd3684c686f6f89cfd85b7e0658189255371884fa169fe510ef2e9ad49 -->
+<!-- phil-dev source-sha256=939ede2bdbc2486937d2467cb60626bb1e85805624bd2c23526dcb2d78c755cb -->
 # Journal des modifications
 
 [English](CHANGELOG.md)
@@ -7,9 +7,48 @@ Tous les changements notables de `phil/backup` sont consignés dans ce fichier.
 
 Les mises à jour suivent les principes de [Keep a CHANGELOG](https://keepachangelog.com/).
 
-## Non publié
+## 0.2.0-alpha - 2026-12-11
 
-La prochaine version est la 0.1.6-alpha.
+### Ajouté
+
+- Une archive des médias se termine par son manifeste, `.phil-manifest` : le SHA-256 de chaque fichier par chemin, et
+  le chemin de chaque fichier supprimé après que son répertoire a été listé (VA35). `MediaArchive::verify()`, et donc
+  `extract()`, une restauration et un test de restauration, comparent les fichiers que contient l'archive à ce
+  manifeste avant que quoi que ce soit ne soit écrit, et refusent une archive qui ne lui correspond pas, en nommant
+  chaque chemin avec son motif : absent de l'archive, absent du manifeste, différent, listé deux fois, ou archivé alors
+  qu'il a disparu. Un fichier remplacé par un autre de même taille ne passe plus. Une archive écrite par une version
+  antérieure, sans manifeste, se lit toujours.
+- Un fichier de médias supprimé pendant l'écriture de l'archive est laissé de côté et noté avec son chemin au lieu de
+  faire échouer la sauvegarde (VA34) : `write()` et `verify()` donnent un `MediaInventory` (`files`, `vanished`,
+  `inventoried()`), que `BackupSet::$mediaInventory` donne pour le jeu que retourne `create()` et
+  `Verification::$mediaInventory` au test de restauration. Un fichier toujours là qui ne peut pas être lu fait échouer
+  la sauvegarde avec son propre message, `The media file … is there but cannot be read.`
+- Un répertoire de médias supprimé pendant l'écriture de l'archive, entre la liste de son parent et la sienne, est
+  laissé de côté et noté de la même façon, son chemin finissant par une barre oblique, `vanished uploads/2025/`, au
+  lieu de faire échouer la sauvegarde ; il ne compte pour aucun fichier dans `inventoried()`. Chaque répertoire est
+  listé avant d'être archivé : l'archive ne contient jamais un répertoire disparu. Un répertoire configuré supprimé
+  avant d'être listé est archivé vide.
+- `MediaArchive` prend `requireManifest` en deuxième argument, faux par défaut : vrai, `verify()`, `extract()`, une
+  restauration et un test de restauration refusent une archive écrite avant l'arrivée des manifestes, qui ne peut pas
+  montrer qu'aucun fichier n'a été remplacé ni supprimé.
+- `TarWriter::addFile()` et la nouvelle `addStream()` donnent le SHA-256 du contenu écrit, relu dans l'archive ;
+  `TarReader::read()` donne aussi à son visiteur une fonction d'empreinte, et sa fonction de copie copie aussi dans un
+  flux.
+
+### Modifié
+
+- `MediaArchive::write()` et `verify()` donnent un `MediaInventory` au lieu du nombre de fichiers, qui est son `files`.
+  `TarWriter::addFile()` donne null pour une source qui n'existe plus, au lieu d'échouer.
+- Une sauvegarde chiffrée nomme son algorithme : la version 2 du format ajoute, après la version, un octet de
+  `BackupAlgorithm`, `1` pour le flux secret de libsodium, authentifié avec chaque bloc (DM-1, agilité
+  cryptographique). Un algorithme ultérieur, hybride post-quantique par exemple, devient un nouveau cas plutôt qu'une
+  nouvelle supposition. Un fichier d'un algorithme inconnu est refusé avec `… is encrypted with an algorithm this
+  version does not read.` Les fichiers de la version 1 se déchiffrent toujours ; ceux de la version 2 ne se
+  déchiffrent pas avec une version antérieure.
+- L'alias de la branche `main` est `0.2.x-dev`, la version mineure qu'ouvrent ces changements, pour que les paquets qui
+  exigent la 0.2 s'installent à côté de la branche principale.
+
+## 0.1.6-alpha - 2026-12-08
 
 ### Sécurité
 
