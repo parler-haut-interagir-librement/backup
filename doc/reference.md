@@ -4,7 +4,7 @@ Every type under `Phil\Backup\`. "Implemented" means implemented and covered by 
 
 | Type | Role | State |
 |---|---|---|
-| `Backups` | `client()`, `directory()`, `create()`, `prune()`, `keepLatest()`, `find()`, `restore()`, `verify()` | Implemented |
+| `Backups` | constructor `(…, $allowUnencrypted = false, $requireSetManifest = true)`; `client()`, `directory()`, `create()`, `prune()`, `keepLatest()`, `find()`, `restore()`, `verify()` | Implemented |
 | `Restoration` | `$mediaFiles`, `$removedFiles` | Implemented |
 | `Verification` | `$restoredInto` (`?DatabaseIdentity`), `$mediaFiles` (`?int`), `$mediaInventory` (`?MediaInventory`) | Implemented |
 | `Database\DatabaseIdentity` | `$platform`, `$host`, `$name`; `describe()`, `isFile()`, `typedName()` | Implemented |
@@ -15,7 +15,7 @@ Every type under `Phil\Backup\`. "Implemented" means implemented and covered by 
 | `Encryption\BackupCipher` | `__construct($key, $tightenOpenDirectory = true)`; `encrypt($source, $target, $manifest = null)`, `decrypt($source, $target)`, which gives the manifest back, each through a temporary file readable by its owner alone; `EXTENSION` | Implemented |
 | `Encryption\BackupManifest` | `create($withMedia)`, the database file's of a new set; `of($component)`; `encode()`, `decode($bytes)`; `set`, `component`, `withMedia` | Implemented |
 | `Encryption\BackupComponent` | `Database`, `Media`; `describe()` | Implemented |
-| `Media\MediaArchive` | constructor `($directories, $requireManifest = false)`; `isEmpty()`, `write()`, `verify()`, `extract()`, `prune()` | Implemented |
+| `Media\MediaArchive` | constructor `($directories, $requireManifest = false, $maxEntries = 1_000_000)`; `isEmpty()`, `write()`, `verify()`, `extract()`, `prune()` | Implemented |
 | `Media\MediaInventory` | `$files`, `$vanished`, `$manifest`; `inventoried()` | Implemented |
 | `Media\TarWriter` | `create()`, `addDirectory()`, `addFile()` (null for a file gone, else its SHA-256), `addStream()`, `close()`, `discard()` | Implemented |
 | `Media\TarReader` | `read($visitor)`, the visitor given each entry, a copy function and a digest function | Implemented |
